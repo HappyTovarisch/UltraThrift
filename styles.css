@@ -1258,3 +1258,29 @@ input, select {
   font-size: 13px;
   color: var(--ink-faint);
 }
+
+/* Sample listing badge */
+.card-badge-sample {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #FFECC7;
+  background: rgba(45, 28, 10, 0.82);
+  border: 1px solid rgba(255, 200, 120, 0.28);
+  border-radius: 999px;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+}
+.card-sample-note {
+  font-size: 11px;
+  color: #D8C8A8;
+  margin-top: -2px;
+}
