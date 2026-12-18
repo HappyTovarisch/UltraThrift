@@ -1,0 +1,10 @@
+name = "ultrathrift-api"
+main = "index.js"
+compatibility_date = "2026-04-17"
+
+[vars]
+# Optional: set these as secrets/vars for official eBay Browse API access.
+# EBAY_CLIENT_ID = ""
+# EBAY_CLIENT_SECRET = ""
+# EBAY_MARKETPLACE = "EBAY_US"
+ALLOWED_ORIGIN = "*"

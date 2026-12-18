@@ -3,13 +3,14 @@
  *
  * This app provides a unified search/filter UI across resale platforms.
  * It:
- *  - Builds platform-specific search URLs for eBay, Poshmark, Depop, Vinted, GOAT, Grailed, Mercari, ThredUp
- *  - Attempts to fetch live public listing results from eBay via a CORS-safe text proxy (best effort)
- *  - Includes a small built-in catalog of representative listings so the UI/demo works reliably
+ *  - Calls the UltraThrift backend API (Cloudflare Worker) for real listings with real images/links
+ *  - Uses official eBay Browse API via the backend when configured (recommended)
+ *  - Falls back to local catalog/demo results only when the backend is not configured
  *  - Applies client-side filters (size, color, price, brand, platform) and sorting
  *
- * Note: Direct scraping of many marketplaces is restricted from browsers. Live fetch is best-effort;
- * platform links always provide a reliable path to real-time results.
+ * Configure backend:
+ *   - set window.ULTRATHRIFT_API_BASE in config.js, or
+ *   - open the site with ?api=https://YOUR-WORKER-URL
  */
 
 (() => {
@@ -51455,107 +51456,88 @@
     return parts.join(' ').trim() || state.query;
   }
   // -----------------------------
-  // Live fetch (best effort)
+  // Real listing fetch (backend API)
   // -----------------------------
-  function parseEbayHtml(html) {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const items = [];
-
-    // eBay has used multiple card formats over time; try a few.
-    const cards = Array.from(doc.querySelectorAll('.s-item, .s-card, li.s-card'));
-
-    for (const card of cards) {
-      // Title
-      const titleEl = card.querySelector('.s-item__title, .s-card__title .su-styled-text, .s-card__title, [role="heading"]');
-      let title = (titleEl?.textContent || '').trim();
-      if (!title || title.toLowerCase() === 'shop on ebay' || title.toLowerCase() === 'results matching fewer words') continue;
-
-      // URL
-      const linkEl = card.querySelector('a.s-item__link, a.s-card__link, a[href*="/itm/"]');
-      const url = linkEl?.href || '';
-      if (!url) continue;
-
-      // Price
-      const priceEl = card.querySelector('.s-item__price, .s-card__price, .s-card__attribute-row .su-styled-text');
-      const priceText = (priceEl?.textContent || '').replace(/[^0-9.,]/g, '').replace(',', '');
-      const price = priceText ? parseFloat(priceText) : null;
-
-      // Image
-      const imgEl = card.querySelector('img.s-item__image-img, .s-card__image img, .s-item__image img, img');
-      let image = imgEl?.getAttribute('src') || imgEl?.getAttribute('data-src') || imgEl?.getAttribute('data-imageurl') || imgEl?.getAttribute('data-img-src') || '';
-      const srcset = imgEl?.getAttribute('srcset') || imgEl?.getAttribute('data-srcset') || '';
-      if (srcset) {
-        // pick the largest candidate
-        const candidates = Array.from(srcset.matchAll(/(https?:\/\/[^\s,]+)\s+(\d+)w/g)).map(m => ({url:m[1], w:parseInt(m[2],10)}));
-        if (candidates.length) {
-          candidates.sort((a,b) => b.w - a.w);
-          image = candidates[0].url;
-        } else {
-          const m = srcset.match(/(https?:\/\/[^\s,]+)/);
-          if (m) image = m[1];
-        }
-      }
-      // upgrade ebay thumbnail sizes
-      if (image) {
-        image = image.replace(/s-l\d+\./, 's-l500.').replace(/s-l\d+\.webp/, 's-l500.webp');
-      }
-      // ignore placeholders
-      if (image && (image.includes('s-l64.') || image.includes('placeholder') || image.startsWith('data:') || image.endsWith('.gif'))) {
-        const better = (imgEl?.getAttribute('data-src') || '').replace(/s-l\d+\./, 's-l500.');
-        if (better && better.startsWith('http')) image = better;
-        else image = '';
-      }
-
-      // Condition / shipping hints
-      const conditionEl = card.querySelector('.SECONDARY_INFO, .s-item__subtitle .SECONDARY_INFO, .s-card__subtitle-row .su-styled-text');
-      const condition = (conditionEl?.textContent || '').trim() || 'Listing';
-
-      // Try to extract size/color hints from title
-      const detected = detectAttributesFromTitle(title);
-
-      items.push({
-        id: 'ebay-' + hashString(url),
-        title,
-        price: Number.isFinite(price) ? price : null,
-        platform: 'ebay',
-        brand: detected.brand || '',
-        size: detected.size || '',
-        color: detected.color || '',
-        condition,
-        image: image && image.startsWith('http') ? image : '',
-        url: cleanEbayUrl(url),
-        tags: tokenize(title),
-        date: new Date().toISOString().slice(0, 10),
-        live: true
-      });
+  const API_BASE = (() => {
+    const params = new URLSearchParams(location.search);
+    const fromQuery = params.get('api');
+    if (fromQuery) {
+      localStorage.setItem('ultrathrift_api_base', fromQuery);
+      return fromQuery.replace(/\/$/, '');
     }
+    const fromWindow = window.ULTRATHRIFT_API_BASE || '';
+    const fromStorage = localStorage.getItem('ultrathrift_api_base') || '';
+    return String(fromWindow || fromStorage || '').replace(/\/$/, '');
+  })();
 
-    // Dedupe by URL
-    const seen = new Set();
-    return items.filter(it => {
-      const k = it.url || it.title;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    }).slice(0, 24);
+  function getApiBase() {
+    return API_BASE;
   }
 
-  function cleanEbayUrl(url) {
+  function hasApi() {
+    return !!getApiBase();
+  }
+
+  async function fetchListingsFromApi() {
+    const base = getApiBase();
+    if (!base) throw new Error('No API configured');
+
+    const params = new URLSearchParams();
+    params.set('q', state.query);
+    params.set('platforms', Array.from(state.filters.platforms).join(','));
+    params.set('limit', '60');
+    params.set('sort', state.sort || 'relevance');
+    if (state.filters.size) params.set('size', state.filters.size);
+    if (state.filters.color) params.set('color', state.filters.color);
+    if (state.filters.brand) params.set('brand', state.filters.brand);
+    if (state.filters.minPrice !== null) params.set('minPrice', String(state.filters.minPrice));
+    if (state.filters.maxPrice !== null) params.set('maxPrice', String(state.filters.maxPrice));
+
+    const url = `${base}/api/search?${params.toString()}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const u = new URL(url, 'https://www.ebay.com');
-      // keep just the base item path if possible
-      const m = u.pathname.match(/\/itm\/[^/?#]+\/\d+/);
-      if (m) return `https://www.ebay.com${m[0]}`;
-      return u.origin + u.pathname;
-    } catch {
-      return url;
+      const res = await fetch(url, { signal: controller.signal, headers: { 'Accept': 'application/json' } });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        throw new Error(`API ${res.status}: ${text.slice(0, 120)}`);
+      }
+      const data = await res.json();
+      const items = Array.isArray(data.items) ? data.items : [];
+      return { items: items.map(normalizeApiItem).filter(Boolean), meta: data };
+    } finally {
+      clearTimeout(timeout);
     }
+  }
+
+  function normalizeApiItem(item) {
+    if (!item || !item.title || !item.url) return null;
+    return {
+      id: item.id || `api-${hashString(item.url)}`,
+      title: String(item.title),
+      price: Number.isFinite(Number(item.price)) ? Number(item.price) : null,
+      currency: item.currency || 'USD',
+      platform: item.platform || 'unknown',
+      brand: item.brand || '',
+      size: item.size || '',
+      color: item.color || '',
+      condition: item.condition || 'Listing',
+      image: typeof item.image === 'string' ? item.image : '',
+      url: item.url,
+      tags: Array.isArray(item.tags) ? item.tags : [],
+      date: item.date || new Date().toISOString(),
+      seller: item.seller || '',
+      shipping: item.shipping ?? null,
+      location: item.location || '',
+      source: item.source || 'api',
+      live: true,
+    };
   }
 
   function hashString(str) {
     let h = 0;
-    for (let i = 0; i < str.length; i++) {
-      h = ((h << 5) - h) + str.charCodeAt(i);
+    for (let i = 0; i < String(str).length; i++) {
+      h = ((h << 5) - h) + String(str).charCodeAt(i);
       h |= 0;
     }
     return Math.abs(h).toString(36);
@@ -51563,58 +51545,6 @@
 
   function tokenize(text) {
     return normalize(text).split(/[^a-z0-9]+/).filter(t => t.length > 1).slice(0, 30);
-  }
-
-  function detectAttributesFromTitle(title) {
-    const t = normalize(title);
-    const colors = ['black','white','gray','grey','brown','beige','tan','red','pink','orange','yellow','green','blue','purple','navy','cream','ivory'];
-    const foundColor = colors.find(c => t.includes(c));
-    const mappedColor = foundColor === 'grey' ? 'gray' : (foundColor === 'navy' ? 'blue' : (foundColor === 'cream' || foundColor === 'ivory' ? 'beige' : (foundColor === 'tan' ? 'beige' : foundColor)));
-
-    // size detection (simple)
-    let size = '';
-    const sizeMatch = t.match(/\b(size\s*)?(xxs|xs|s|m|l|xl|xxl|xxxl|\d{1,2})\b/i);
-    if (sizeMatch) {
-      const candidate = sizeMatch[2].toUpperCase();
-      // avoid picking random numbers that are likely not sizes
-      if (/^\d+$/.test(candidate)) {
-        const n = parseInt(candidate, 10);
-        if ((n >= 5 && n <= 15) || (n >= 24 && n <= 44)) size = candidate;
-      } else {
-        size = candidate;
-      }
-    }
-
-    const brands = ['nike','adidas','jordan','levi\'s','levis','carhartt','zara','hm','h&m','uniqlo','patagonia','north face','supreme','stussy','new balance','converse','vans','champion'];
-    const foundBrand = brands.find(b => t.includes(b.replace("'", '')));
-    const brandMap = { "levi's": "Levi's", "levis": "Levi's", "h&m": "H&M", "hm": "H&M", "north face": "The North Face", "new balance": "New Balance" };
-    const brand = foundBrand ? (brandMap[foundBrand] || foundBrand.charAt(0).toUpperCase() + foundBrand.slice(1)) : '';
-
-    return { color: mappedColor || '', size, brand };
-  }
-
-  async function fetchLiveEbayResults(query) {
-    const q = buildPlatformQuery() || query;
-    const target = `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(q)}&_sacat=11450&_sop=12&_ipg=24`;
-    // Use a CORS-friendly text proxy. This is best-effort and may fail.
-    const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`;
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 9000);
-    try {
-      const res = await fetch(proxyUrl, { signal: controller.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const html = await res.text();
-      if (!html || html.length < 500) throw new Error('Empty response');
-      // eBay bot pages are small or contain specific markers
-      if (html.includes('Something went wrong on our end') || html.includes('Pardon Our Interruption')) {
-        throw new Error('Blocked by source');
-      }
-      const parsed = parseEbayHtml(html);
-      return parsed;
-    } finally {
-      clearTimeout(timeout);
-    }
   }
   // -----------------------------
   // Search orchestration
@@ -51651,56 +51581,58 @@
     readFiltersFromUI();
     const query = state.query;
 
-    // Allow filter-only browsing, but encourage a query
     state.hasSearched = true;
     state.visibleCount = PAGE_SIZE;
     setStatus('', null);
     setLoading(true);
     renderSkeletons(8);
-
-    // Update URL hash for shareability
     syncHashFromState();
 
     const local = getLocalResults(query);
     let live = [];
     let liveError = null;
+    let apiMeta = null;
 
-    // Only attempt live eBay fetch when query exists and eBay is selected
-    const shouldFetchLive = query.length > 0 && state.filters.platforms.has('ebay');
-
-    if (shouldFetchLive) {
+    // Preferred path: real listing API (backend/worker) that can return real images + links.
+    if (query && hasApi()) {
       try {
-        live = await fetchLiveEbayResults(query);
-        state.lastLiveSource = 'ebay';
+        const out = await fetchListingsFromApi();
+        live = out.items || [];
+        apiMeta = out.meta || null;
+        state.lastLiveSource = 'api';
       } catch (err) {
         liveError = err;
         state.lastLiveSource = null;
       }
     }
 
-    // Merge: live eBay results first (when available), then local catalog.
-    // Local catalog is kept because other platforms don't have a browser-safe live API.
-    let merged = mergeResults(live, local);
+    // Merge: real live listings first. Only fall back to local catalog when API is unavailable or returns nothing.
+    let merged;
+    if (live.length > 0) {
+      merged = mergeResults(live, []); // real listings only
+    } else {
+      merged = mergeResults([], local);
+    }
 
-    // If user selected platforms that have no live fetch (all except ebay), 
-    // the local catalog still gives representative cross-platform results.
-    // Also include local items that match even if live fetch returned some.
-    if (live.length === 0 && local.length === 0 && query) {
-      // Fallback: create direct-search placeholder cards for selected platforms
+    if (merged.length === 0 && query) {
       merged = buildSearchPlaceholderResults(query);
     }
 
     state.results = merged;
     setLoading(false);
 
-    if (liveError && shouldFetchLive && live.length === 0) {
-      // Not a fatal error: we still show local results + platform links.
-      setStatus('Live eBay results couldn\u2019t be loaded right now (marketplaces limit direct browser access). Showing matching catalog results and direct platform links below.', 'info');
-    } else if (live.length > 0) {
-      setStatus(`Loaded ${live.length} live result${live.length === 1 ? '' : 's'} from eBay plus matching catalog listings from other platforms.`, 'info');
+    if (live.length > 0) {
+      const platforms = (apiMeta?.platforms || []).filter(p => p.count > 0).map(p => `${p.name} (${p.count})`);
+      const platformNote = platforms.length ? ` Sources: ${platforms.join(', ')}.` : '';
+      setStatus(`Loaded ${live.length} real listing${live.length === 1 ? '' : 's'} with live images/links.${platformNote}`, 'info');
+    } else if (liveError && hasApi()) {
+      setStatus(`Live listing API error: ${liveError.message}. Showing local catalog matches and direct platform links below.`, 'info');
+    } else if (query && !hasApi()) {
+      const n = merged.length;
+      setStatus(`Live listing backend is not configured, so real photos/prices can’t be fetched directly from source platforms in-browser. Showing ${n} catalog match${n === 1 ? '' : 'es'} and direct platform links below. Set an API endpoint with ?api=YOUR_WORKER_URL or window.ULTRATHRIFT_API_BASE.`, 'info');
     } else if (query && local.length > 0) {
       const n = merged.length;
-      setStatus(`Showing ${n} matching catalog listing${n === 1 ? '' : 's'} across selected platforms. Sample cards use placeholders (no fake product photos) and link you to real searches on each platform. For actual listing photos/prices, use the direct platform links below.`, 'info');
+      setStatus(`Showing ${n} matching catalog listing${n === 1 ? '' : 's'} across selected platforms. Use the direct platform links below for real-time listings/photos.`, 'info');
     } else if (query && local.length === 0) {
       setStatus('No local catalog matches for this exact search. Use the platform links below to search live on each site.', 'info');
     }
