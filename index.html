@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UltraThrift — Secondhand Shopping, All in One Place</title>
+  <meta name="description" content="Search eBay, Poshmark, Depop, Vinted, GOAT and more for secondhand clothing in one place. Filter by size, color, price, brand, and platform." />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="page-bg">
+    <div class="glow glow-a"></div>
+    <div class="glow glow-b"></div>
+  </div>
+
+  <div class="app">
+    <header class="hero">
+      <p class="eyebrow">
+        <span class="eyebrow-dot"></span>
+        Secondhand shopping, all in one place
+      </p>
+      <h1 class="logo">
+        <span class="logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 7V6a4 4 0 0 1 8 0v1"></path>
+            <path d="M3 7h14l-1 13H4L3 7Z"></path>
+            <path d="M9 11a2 2 0 1 0 4 0"></path>
+          </svg>
+        </span>
+        Ultra<span class="logo-accent">Thrift</span>
+      </h1>
+      <p class="tagline">One search. Every resale platform. Find the piece you’re looking for across the secondhand web.</p>
+    </header>
+
+    <main>
+      <section class="search-panel" aria-label="Search">
+        <form id="search-form" class="search-form" novalidate>
+          <div class="search-bar">
+            <label class="search-input-wrap" for="query">
+              <span class="search-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="7"></circle>
+                  <path d="M20 20l-3.5-3.5"></path>
+                </svg>
+              </span>
+              <input id="query" name="query" type="text" class="search-input"
+                placeholder="Search for a clothing item, vibe, or brand..."
+                autocomplete="off" spellcheck="false" />
+            </label>
+            <div class="search-actions">
+              <button type="submit" class="btn-primary" id="search-btn">
+                <span class="btn-label">Search thrift</span>
+                <span class="btn-spinner" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="btn-tertiary" id="clear-btn">
+                <span class="btn-label">Clear</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="examples" aria-label="Example searches">
+            <span class="examples-label">Try:</span>
+            <button type="button" class="example-chip" data-query="Bomber jacket with floral embroidery">Bomber jacket with floral embroidery</button>
+            <button type="button" class="example-chip" data-query="Black hoodie with band logo">Black hoodie with band logo</button>
+            <button type="button" class="example-chip" data-query="Baggy pink jeans">Baggy pink jeans</button>
+            <button type="button" class="example-chip" data-query="Green high-top sneakers size 11">Green high-top sneakers size 11</button>
+          </div>
+
+          <div class="filters" aria-label="Filters">
+            <div class="filters-header">
+              <div class="filters-title-wrap">
+                <span class="filters-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 6h16M7 12h10M10 18h4"/>
+                  </svg>
+                </span>
+                <h2 class="filters-title">Filters</h2>
+                <p class="filters-hint">Narrow results by what matters to you</p>
+              </div>
+              <button type="button" class="btn-text" id="reset-filters-btn">Reset filters</button>
+            </div>
+
+            <div class="filters-grid">
+              <div class="field">
+                <label class="field-label" for="size-filter">Size</label>
+                <select id="size-filter" class="field-input field-select">
+                  <option value="">Any size</option>
+                  <optgroup label="Clothing">
+                    <option value="XXS">XXS</option>
+                    <option value="XS">XS</option>
+                    <option value="S">S</option>
+                    <option value="M">M</option>
+                    <option value="L">L</option>
+                    <option value="XL">XL</option>
+                    <option value="XXL">XXL</option>
+                    <option value="XXXL">XXXL</option>
+                  </optgroup>
+                  <optgroup label="Shoes (US)">
+                    <option value="6">6</option>
+                    <option value="7">7</option>
+                    <option value="8">8</option>
+                    <option value="9">9</option>
+                    <option value="10">10</option>
+                    <option value="11">11</option>
+                    <option value="12">12</option>
+                    <option value="13">13</option>
+                  </optgroup>
+                  <optgroup label="Bottoms">
+                    <option value="26">26</option>
+                    <option value="28">28</option>
+                    <option value="30">30</option>
+                    <option value="32">32</option>
+                    <option value="34">34</option>
+                    <option value="36">36</option>
+                  </optgroup>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="color-filter">Color</label>
+                <select id="color-filter" class="field-input field-select">
+                  <option value="">Any color</option>
+                  <option value="black">Black</option>
+                  <option value="white">White</option>
+                  <option value="gray">Gray</option>
+                  <option value="brown">Brown</option>
+                  <option value="beige">Beige / Tan</option>
+                  <option value="red">Red</option>
+                  <option value="pink">Pink</option>
+                  <option value="orange">Orange</option>
+                  <option value="yellow">Yellow</option>
+                  <option value="green">Green</option>
+                  <option value="blue">Blue</option>
+                  <option value="purple">Purple</option>
+                  <option value="multi">Multi-color</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="brand-filter">Brand</label>
+                <input id="brand-filter" type="text" class="field-input" placeholder="e.g. Nike, Levi's, Carhartt" />
+              </div>
+
+              <div class="field field-price">
+                <span class="field-label" id="price-label">Price range</span>
+                <div class="price-inputs" aria-labelledby="price-label">
+                  <label class="price-input-wrap">
+                    <span class="price-prefix">$</span>
+                    <input id="min-price" type="number" class="field-input price-input" placeholder="Min" min="0" inputmode="numeric" />
+                  </label>
+                  <span class="price-sep" aria-hidden="true">to</span>
+                  <label class="price-input-wrap">
+                    <span class="price-prefix">$</span>
+                    <input id="max-price" type="number" class="field-input price-input" placeholder="Max" min="0" inputmode="numeric" />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="field field-platforms">
+              <div class="field-label-row">
+                <span class="field-label">Platforms</span>
+                <p class="field-hint">Choose where to look (all selected by default)</p>
+              </div>
+              <div class="platform-toggles" id="platform-toggles">
+                <label class="platform-toggle">
+                  <input type="checkbox" name="platform" value="ebay" checked />
+                  <span class="platform-toggle-ui">
+                    <span class="platform-toggle-check" aria-hidden="true"></span>
+                    <span class="platform-name">eBay</span>
+                  </span>
+                </label>
+                <label class="platform-toggle">
+                  <input type="checkbox" name="platform" value="poshmark" checked />
+                  <span class="platform-toggle-ui">
+                    <span class="platform-toggle-check" aria-hidden="true"></span>
+                    <span class="platform-name">Poshmark</span>
+                  </span>
+                </label>
+                <label class="platform-toggle">
+                  <input type="checkbox" name="platform" value="depop" checked />
+                  <span class="platform-toggle-ui">
+                    <span class="platform-toggle-check" aria-hidden="true"></span>
+                    <span class="platform-name">Depop</span>
+                  </span>
+                </label>
+                <label class="platform-toggle">
+                  <input type="checkbox" name="platform" value="vinted" checked />
+                  <span class="platform-toggle-ui">
+                    <span class="platform-toggle-check" aria-hidden="true"></span>
+                    <span class="platform-name">Vinted</span>
+                  </span>
+                </label>
+                <label class="platform-toggle">
+                  <input type="checkbox" name="platform" value="goat" checked />
+                  <span class="platform-toggle-ui">
+                    <span class="platform-toggle-check" aria-hidden="true"></span>
+                    <span class="platform-name">GOAT</span>
+                  </span>
+                </label>
+                <label class="platform-toggle">
+                  <input type="checkbox" name="platform" value="grailed" checked />
+                  <span class="platform-toggle-ui">
+                    <span class="platform-toggle-check" aria-hidden="true"></span>
+                    <span class="platform-name">Grailed</span>
+                  </span>
+                </label>
+                <label class="platform-toggle">
+                  <input type="checkbox" name="platform" value="mercari" checked />
+                  <span class="platform-toggle-ui">
+                    <span class="platform-toggle-check" aria-hidden="true"></span>
+                    <span class="platform-name">Mercari</span>
+                  </span>
+                </label>
+                <label class="platform-toggle">
+                  <input type="checkbox" name="platform" value="thredup" checked />
+                  <span class="platform-toggle-ui">
+                    <span class="platform-toggle-check" aria-hidden="true"></span>
+                    <span class="platform-name">ThredUp</span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section class="results-section" aria-label="Results">
+        <div class="results-header">
+          <div>
+            <p class="results-eyebrow">Discover</p>
+            <h2 class="results-title" id="results-title">Find your next thrift score</h2>
+            <p class="results-subtitle" id="results-subtitle">Search across resale platforms and filter down to the perfect piece.</p>
+          </div>
+          <div class="results-meta" id="results-meta">
+            <span class="results-count" id="results-count"></span>
+            <label class="sort-wrap" for="sort-select">
+              <span class="sort-label">Sort by</span>
+              <select id="sort-select" class="sort-select">
+                <option value="relevance">Relevance</option>
+                <option value="price-asc">Price: low to high</option>
+                <option value="price-desc">Price: high to low</option>
+                <option value="newest">Newest listed</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div id="active-filters" class="active-filters" aria-live="polite"></div>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+
+        <div id="results-grid" class="results-grid">
+          <div class="empty-state" id="empty-state">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 7V6a4 4 0 0 1 8 0v1"></path>
+                <path d="M3 7h14l-1 13H4L3 7Z"></path>
+                <path d="M9 11a2 2 0 1 0 4 0"></path>
+              </svg>
+            </div>
+            <h3>Start with a search</h3>
+            <p>Describe what you want &mdash; like <em>"bomber jacket with floral embroidery"</em> or <em>"baggy pink jeans"</em> &mdash; then use filters to dial in size, color, price, brand, and platform.</p>
+            <div class="empty-platforms" aria-label="Supported platforms">
+              <span class="empty-platform">eBay</span>
+              <span class="empty-platform">Poshmark</span>
+              <span class="empty-platform">Depop</span>
+              <span class="empty-platform">Vinted</span>
+              <span class="empty-platform">GOAT</span>
+              <span class="empty-platform">Grailed</span>
+              <span class="empty-platform">Mercari</span>
+              <span class="empty-platform">ThredUp</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="platform-links" class="platform-links" aria-label="Search on platforms" hidden>
+          <div class="platform-links-inner">
+            <div class="platform-links-header">
+              <p class="platform-links-eyebrow">Keep looking</p>
+              <h3 class="platform-links-title">See live results on each platform</h3>
+              <p class="platform-links-subtitle">Jump straight to your search on the sites you selected.</p>
+            </div>
+            <div id="platform-links-list" class="platform-links-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p>
+        <span class="footer-brand">UltraThrift</span>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <span>Aggregating <a href="https://www.ebay.com" target="_blank" rel="noopener noreferrer">eBay</a>, <a href="https://poshmark.com" target="_blank" rel="noopener noreferrer">Poshmark</a>, <a href="https://www.depop.com" target="_blank" rel="noopener noreferrer">Depop</a>, <a href="https://www.vinted.com" target="_blank" rel="noopener noreferrer">Vinted</a>, <a href="https://www.goat.com" target="_blank" rel="noopener noreferrer">GOAT</a>, <a href="https://www.grailed.com" target="_blank" rel="noopener noreferrer">Grailed</a>, <a href="https://www.mercari.com" target="_blank" rel="noopener noreferrer">Mercari</a> &amp; <a href="https://www.thredup.com" target="_blank" rel="noopener noreferrer">ThredUp</a></span>
+      </p>
+      <p class="footer-note">UltraThrift helps you discover listings across resale marketplaces. Listings link to their source platform for purchase.</p>
+    </footer>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
