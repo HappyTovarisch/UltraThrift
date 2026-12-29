@@ -147,7 +147,7 @@ async function searchAll({ q, platforms, limit, offset, filters, env }) {
     const searchUrl = platformSearchUrl(platform, query);
     try {
       if (platform === 'poshmark') {
-        const out = await searchPoshmark({ q: query, limit, offset });
+        const out = await searchPoshmark({ q: query, limit });
         return { platform, ok: true, items: out.items, searchUrl, source: out.source };
       }
       if (platform === 'ebay' && env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) {
@@ -324,44 +324,36 @@ function hashString(str) {
 // -----------------------------
 // Poshmark (public search page, no API key)
 // -----------------------------
-async function searchPoshmark({ q, limit, offset }) {
-  const startPage = Math.floor(offset / 48) + 1;
-  const pagesNeeded = Math.min(2, Math.max(1, Math.ceil(Math.min(limit, 96) / 48)));
-  const all = [];
+async function searchPoshmark({ q, limit }) {
+  // One public search page yields 48 real listings — matching the UI's page size.
+  // Poshmark's page parameter is unreliable (often repeats page 1), so we fetch once.
+  const searchUrl = `https://www.poshmark.com/search?query=${encodeURIComponent(q)}&type=listings&src=dir`;
+  let items = [];
   let source = 'poshmark_html';
 
-  for (let i = 0; i < pagesNeeded; i++) {
-    const page = startPage + i;
-    const searchUrl = `https://www.poshmark.com/search?query=${encodeURIComponent(q)}&type=listings&src=dir&page=${page}`;
-    let html = '';
-    try {
-      const res = await fetch(searchUrl, {
-        headers: {
-          'User-Agent': USER_AGENT,
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        }
-      });
-      if (!res.ok) throw new Error(`Poshmark returned ${res.status}`);
-      html = await res.text();
-      if (!html.includes('tile-grid-redesign__title')) throw new Error('Poshmark markup changed or request was blocked');
-      const items = parsePoshmarkHtml(html);
-      if (items.length === 0) throw new Error('No parsing matches in Poshmark HTML');
-      source = 'poshmark_html';
-      all.push(...items);
-    } catch (err) {
-      // Fallback: Jina Reader proxy (fetches the public page from its own IPs).
-      console.log('Poshmark direct fetch failed:', err?.message);
-      const markdown = await fetchJinaPoshmark(q, page);
-      const items = parsePoshmarkMarkdown(markdown);
-      if (items.length === 0) throw new Error(`Poshmark unavailable: ${err?.message}`);
-      source = 'poshmark_jina_proxy';
-      all.push(...items);
-    }
-    if (all.length >= limit) break;
+  try {
+    const res = await fetch(searchUrl, {
+      headers: {
+        'User-Agent': USER_AGENT,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      }
+    });
+    if (!res.ok) throw new Error(`Poshmark returned ${res.status}`);
+    const html = await res.text();
+    if (!html.includes('tile-grid-redesign__title')) throw new Error('Poshmark markup changed or request was blocked');
+    items = parsePoshmarkHtml(html);
+    if (items.length === 0) throw new Error('No parsing matches in Poshmark HTML');
+  } catch (err) {
+    // Fallback: Jina Reader proxy (fetches the public page from its own IPs).
+    console.log('Poshmark direct fetch failed:', err?.message);
+    const markdown = await fetchJinaPoshmark(q, 1);
+    items = parsePoshmarkMarkdown(markdown);
+    if (items.length === 0) throw new Error(`Poshmark unavailable: ${err?.message}`);
+    source = 'poshmark_jina_proxy';
   }
 
-  return { items: dedupe(all).slice(0, limit), source };
+  return { items: dedupe(items).slice(0, limit), source };
 }
 
 async function fetchJinaPoshmark(q, page) {
