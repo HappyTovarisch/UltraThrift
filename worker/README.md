@@ -12,9 +12,12 @@ Response includes:
 
 ## Real sources
 
-- **Poshmark (default, no keys):** parses Poshmark's public server-rendered search page (48 real listings per page with images, prices, sizes, titles, and listing links). If Cloudflare's IP is blocked, it automatically falls back to the public [Jina Reader](https://r.jina.ai/) text proxy. Responses are cached for 5 minutes.
+- **Poshmark (no keys):** parses Poshmark's public server-rendered search page (48 real listings per page with images, prices, sizes, titles, and listing links). Falls back to the public [Jina Reader](https://r.jina.ai/) text proxy if blocked.
+- **Depop, Vinted (UK), GOAT (no keys):** parses their public search pages via Jina Reader for real product photos, titles, prices, and links. Best-effort (subject to proxy rate limits/bot protection).
 - **eBay (optional):** official Browse API if `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` secrets are configured. Otherwise a direct eBay search link is returned.
-- **Depop, Vinted, GOAT, Grailed, Mercari, ThredUp:** direct search links only — these platforms require approved partner APIs / paid data feeds for live aggregation. No fake listings are returned.
+- **Grailed, Mercari, ThredUp:** direct search links only — these platforms require approved partner APIs / paid data feeds for live aggregation. No fake listings are returned.
+
+Results are interleaved round-robin across platforms so the first page isn't dominated by a single site, and responses are cached for 5 minutes.
 
 ## Deploy (no keys needed)
 

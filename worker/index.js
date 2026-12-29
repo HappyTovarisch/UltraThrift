@@ -8,10 +8,12 @@
  *   page, with images, titles, prices, sizes and listing links). If direct
  *   access is blocked from Cloudflare IPs, falls back to Jina Reader's public
  *   text proxy. No API keys required.
+ * - Depop, Vinted, GOAT: parsed from their public search pages via Jina Reader
+ *   (real photos, titles, prices, links; best-effort, no API keys required).
  * - eBay: optional official Browse API when EBAY_CLIENT_ID / EBAY_CLIENT_SECRET
  *   are set as Worker secrets; otherwise returns a direct search link.
- * - Depop, Vinted, GOAT, Grailed, Mercari, ThredUp: direct search links.
- *   These sites currently require approved partner APIs / paid scraping APIs.
+ * - Grailed, Mercari, ThredUp: direct search links until approved partner APIs
+ *   or paid search APIs are available.
  *
  * Deploy: `cd worker && npx wrangler deploy` (or paste into Cloudflare Dashboard).
  * Then point the frontend at the worker URL via window.ULTRATHRIFT_API_BASE or ?api=...
@@ -150,6 +152,18 @@ async function searchAll({ q, platforms, limit, offset, filters, env }) {
         const out = await searchPoshmark({ q: query, limit });
         return { platform, ok: true, items: out.items, searchUrl, source: out.source };
       }
+      if (platform === 'depop') {
+        const items = await searchDepopViaJina(query, limit);
+        return { platform, ok: true, items, searchUrl, source: 'depop_jina_proxy' };
+      }
+      if (platform === 'vinted') {
+        const items = await searchVintedViaJina(query, limit);
+        return { platform, ok: true, items, searchUrl, source: 'vinted_jina_proxy' };
+      }
+      if (platform === 'goat') {
+        const items = await searchGoatViaJina(query, limit);
+        return { platform, ok: true, items, searchUrl, source: 'goat_jina_proxy' };
+      }
       if (platform === 'ebay' && env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) {
         const items = await searchEbayBrowseApi({ q: query, limit, offset, filters, env });
         return { platform, ok: true, items, searchUrl, source: 'ebay_browse_api' };
@@ -172,7 +186,7 @@ async function searchAll({ q, platforms, limit, offset, filters, env }) {
 
   // Apply filters server-side as well (especially for mixed sources)
   const filtered = applyFilters(items, { ...filters, q });
-  const sorted = sortItems(filtered, filters.sort, q);
+  const sorted = interleaveByPlatform(sortItems(filtered, filters.sort, q), platforms);
 
   return {
     ok: true,
@@ -246,6 +260,34 @@ function sortItems(items, sort, q) {
   else if (sort === 'newest') arr.sort((a,b) => new Date(b.date||0) - new Date(a.date||0));
   else arr.sort((a,b) => scoreItem(b,q) - scoreItem(a,q));
   return arr;
+}
+
+// Round-robin across platforms so the first visible page isn't dominated by one site.
+function interleaveByPlatform(items, platformOrder) {
+  const byPlatform = new Map();
+  for (const item of items) {
+    if (!byPlatform.has(item.platform)) byPlatform.set(item.platform, []);
+    byPlatform.get(item.platform).push(item);
+  }
+  const keys = [
+    ...platformOrder.filter(p => byPlatform.has(p)),
+    ...Array.from(byPlatform.keys()).filter(p => !platformOrder.includes(p)),
+  ];
+  const out = [];
+  let remaining = keys.length;
+  let round = 0;
+  while (remaining > 0) {
+    remaining = 0;
+    for (const key of keys) {
+      const bucket = byPlatform.get(key);
+      if (round < bucket.length) {
+        out.push(bucket[round]);
+        remaining++;
+      }
+    }
+    round++;
+  }
+  return out;
 }
 
 function detectAttributes(title) {
@@ -451,6 +493,126 @@ function mapPoshmarkItem(entry) {
     date: new Date().toISOString(),
     source: 'poshmark_public_search',
   };
+}
+
+// -----------------------------
+// Depop / Vinted / GOAT (public search pages via Jina Reader proxy, no API key)
+// -----------------------------
+async function fetchJinaMarkdown(targetUrl) {
+  const res = await fetch(`https://r.jina.ai/${targetUrl}`, {
+    headers: { 'Accept': 'text/plain', 'User-Agent': USER_AGENT },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`Proxy returned ${res.status}`);
+  const text = await res.text();
+  if (/Just a moment\.\.\.|Incompatible browser extension|Target URL returned error/i.test(text.slice(0, 600))) {
+    throw new Error('Upstream bot protection');
+  }
+  return text;
+}
+
+async function searchDepopViaJina(q, limit) {
+  const target = `https://www.depop.com/search/?q=${encodeURIComponent(q)}`;
+  const md = await fetchJinaMarkdown(target);
+  const regex = /!\[Image \d+:\s*([^\]]+)\]\((https:\/\/media-photos\.depop\.com\/[^)]+)\)([^\n]*?)\]\((https:\/\/www\.depop\.com\/products\/[^)]+)\)/g;
+  const out = [];
+  let m;
+  while ((m = regex.exec(md)) !== null) {
+    const [, title, image, tailRaw, url] = m;
+    const tail = tailRaw.slice(tailRaw.lastIndexOf(')') + 1).trim();
+    const attrs = detectAttributes(title);
+    const meta = tail.split('$')[0].trim().split(/\s+/).filter(Boolean);
+    const last = meta.length ? meta[meta.length - 1] : '';
+    const size = /^(xxs|xs|s|m|l|xl|xxl|\d{1,2}"?)$/i.test(last) ? last.replace(/"/g, '') : attrs.size;
+    const brandCandidate = meta.slice(0, meta.length - (/^(xxs|xs|s|m|l|xl|xxl|\d{1,2}"?)$/i.test(last) ? 1 : 0)).join(' ');
+    const brand = brandCandidate && !/^other$/i.test(brandCandidate) ? brandCandidate : attrs.brand;
+    out.push({
+      id: `depop-${hashString(url)}`,
+      title: decodeHtml(title).trim(),
+      price: parsePrice(firstMatch(tail, /(\$[0-9,]+(?:\.[0-9]+)?)/)),
+      currency: 'USD',
+      platform: 'depop',
+      brand,
+      size,
+      color: attrs.color,
+      condition: 'Listing',
+      image: cleanImage(image),
+      url,
+      tags: tokenize(title),
+      date: new Date().toISOString(),
+      source: 'depop_jina_proxy',
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+async function searchVintedViaJina(q, limit) {
+  const target = `https://www.vinted.co.uk/catalog?search_text=${encodeURIComponent(q)}`;
+  const md = await fetchJinaMarkdown(target);
+  const blocks = md.split(/(?=!\[Image \d+: )/);
+  const out = [];
+  for (const block of blocks) {
+    const imgMatch = block.match(/!\[Image \d+:\s*([^\]]+)\]\((https:\/\/images\d*\.vinted\.net\/[^)]+)\)/);
+    const urlMatch = block.match(/\[\]\((https:\/\/www\.vinted\.[^/]+\/items\/[^)]+)\)/);
+    if (!imgMatch || !urlMatch) continue;
+    const alt = imgMatch[1];
+    const title = alt.split(/,\s*(?:brand|condition|size):|,?\s*[0-9.,]+\s*£/)[0].trim();
+    const attrs = detectAttributes(title);
+    const brand = firstMatch(alt, /,\s*brand:\s*([^,]+)/).trim() || attrs.brand;
+    const size = firstMatch(alt, /,\s*size:\s*([^,]+)/).trim() || attrs.size;
+    const condition = firstMatch(alt, /,\s*condition:\s*([^,]+)/).trim() || 'Listing';
+    const price = parsePrice(firstMatch(block.slice(0, 900), /£\s*([0-9]+(?:\.[0-9]+)?)/));
+    out.push({
+      id: `vinted-${hashString(urlMatch[1])}`,
+      title: decodeHtml(title),
+      price,
+      currency: 'GBP',
+      platform: 'vinted',
+      brand,
+      size,
+      color: attrs.color,
+      condition,
+      image: cleanImage(imgMatch[2]),
+      url: urlMatch[1],
+      tags: tokenize(title),
+      date: new Date().toISOString(),
+      source: 'vinted_jina_proxy',
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+async function searchGoatViaJina(q, limit) {
+  const target = `https://www.goat.com/search?query=${encodeURIComponent(q)}`;
+  const md = await fetchJinaMarkdown(target);
+  const regex = /^\[([^\]]+?)(?:\s+\$([0-9,]+))?\s*!\[Image \d+:\s*([^\]]+)\]\((https:\/\/image\.goat\.com\/[^)]+)\)\]\((https:\/\/www\.goat\.com\/(?:apparel|sneakers)\/[^)]+)\)/gm;
+  const out = [];
+  let m;
+  while ((m = regex.exec(md)) !== null) {
+    const [, rawTitle, priceText, alt, image, url] = m;
+    const title = decodeHtml(rawTitle || alt).trim();
+    const attrs = detectAttributes(title);
+    out.push({
+      id: `goat-${hashString(url)}`,
+      title,
+      price: priceText ? parsePrice(priceText) : null,
+      currency: 'USD',
+      platform: 'goat',
+      brand: attrs.brand,
+      size: attrs.size,
+      color: attrs.color,
+      condition: 'Listing',
+      image: cleanImage(image),
+      url,
+      tags: tokenize(title),
+      date: new Date().toISOString(),
+      source: 'goat_jina_proxy',
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 // -----------------------------

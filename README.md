@@ -16,9 +16,12 @@ UltraThrift is a secondhand shopping aggregator that lets you search for clothin
 Browsers cannot reliably fetch most resale marketplaces directly (CORS/bot protection/terms). To show real listing photos and real listing data, UltraThrift uses a small backend with **no API keys required**:
 
 - `worker/` contains a **Cloudflare Worker** API (`/api/search`)
-- **Poshmark (default, real listings + real images):** parses Poshmark's public server-rendered search page (48 listings/page) with an automatic Jina Reader proxy fallback if the Worker's IP is blocked. Results are cached for 5 minutes.
+- **Poshmark (real listings + real images):** parses Poshmark's public server-rendered search page (48 listings/page) with an automatic Jina Reader proxy fallback if the Worker's IP is blocked.
+- **Depop, Vinted, GOAT (real listings/product images):** parsed from their public search pages via the Jina Reader proxy (best-effort, no keys required).
 - **eBay (optional):** official Browse API when `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` are configured
-- **Other platforms:** returns real platform search links (and can be upgraded to official/partner APIs)
+- **Grailed, Mercari, ThredUp:** returns real platform search links until approved partner APIs are available
+
+Results across platforms are interleaved so the first page shows a mix of sites, and responses are cached for 5 minutes.
 
 The frontend is already wired to use the backend when configured.
 
@@ -71,7 +74,7 @@ Then open `http://localhost:8000/?api=http://127.0.0.1:8787`
 
 ## Notes
 
-- Live listings/images are currently provided by Poshmark's public search page; eBay works if API credentials are set. Other platforms provide direct search links until approved partner APIs/feeds are available.
+- Live listings/images are currently provided by Poshmark (direct), plus Depop, Vinted, and GOAT via the Jina Reader proxy; eBay works if API credentials are set. Grailed, Mercari, and ThredUp provide direct search links until approved partner APIs/feeds are available.
 - Public HTML parsing is best-effort (markup or bot-protection changes can break it); check each platform's Terms of Service before higher-volume use.
 - The static-only fallback (when no API is configured) shows catalog/demo matches and direct platform links; real listing photos require the backend.
 

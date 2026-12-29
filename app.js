@@ -50973,9 +50973,10 @@
     return Number.isFinite(n) && n >= 0 ? n : null;
   }
 
-  function formatPrice(n) {
+  function formatPrice(n, currency) {
     if (n === null || n === undefined || !Number.isFinite(n)) return 'Price N/A';
-    return '$' + (Math.round(n * 100) % 100 === 0 ? n.toFixed(0) : n.toFixed(2));
+    const symbol = currency === 'GBP' ? '£' : currency === 'EUR' ? '€' : '$';
+    return symbol + (Math.round(n * 100) % 100 === 0 ? n.toFixed(0) : n.toFixed(2));
   }
 
   function debounce(fn, ms) {
@@ -51333,7 +51334,7 @@
           </a>
           <div class="card-body">
             <div class="card-top">
-              <div class="card-price">${escapeHtml(formatPrice(item.price))}</div>
+              <div class="card-price">${escapeHtml(formatPrice(item.price, item.currency))}</div>
               ${condition}
             </div>
             <h3 class="card-title">
