@@ -33,6 +33,14 @@ npx wrangler deploy
 
 Copy the deployed worker URL (e.g. `https://ultrathrift-api.<your-subdomain>.workers.dev`).
 
+### Recommended free secret: `JINA_API_KEY`
+
+Jina Reader's keyless tier works from residential IPs but often returns `401` from shared Cloudflare Worker IPs. To enable Depop, Vinted, and GOAT from the Worker:
+
+1. Sign up at https://jina.ai/api-dashboard/ (free tier: 10M tokens, no credit card).
+2. Create an API key (`jina_...`).
+3. In your Worker → **Settings → Variables and Secrets → Add**, add secret `JINA_API_KEY` with that value, then **Deploy**.
+
 Optional: add `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` as Worker **Secrets** if you later get eBay developer access.
 
 ## Connect frontend

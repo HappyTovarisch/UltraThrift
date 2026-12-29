@@ -149,19 +149,19 @@ async function searchAll({ q, platforms, limit, offset, filters, env }) {
     const searchUrl = platformSearchUrl(platform, query);
     try {
       if (platform === 'poshmark') {
-        const out = await searchPoshmark({ q: query, limit });
+        const out = await searchPoshmark({ q: query, limit, env });
         return { platform, ok: true, items: out.items, searchUrl, source: out.source };
       }
       if (platform === 'depop') {
-        const items = await searchDepopViaJina(query, limit);
+        const items = await searchDepopViaJina(query, limit, env);
         return { platform, ok: true, items, searchUrl, source: 'depop_jina_proxy' };
       }
       if (platform === 'vinted') {
-        const items = await searchVintedViaJina(query, limit);
+        const items = await searchVintedViaJina(query, limit, env);
         return { platform, ok: true, items, searchUrl, source: 'vinted_jina_proxy' };
       }
       if (platform === 'goat') {
-        const items = await searchGoatViaJina(query, limit);
+        const items = await searchGoatViaJina(query, limit, env);
         return { platform, ok: true, items, searchUrl, source: 'goat_jina_proxy' };
       }
       if (platform === 'ebay' && env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) {
@@ -366,7 +366,7 @@ function hashString(str) {
 // -----------------------------
 // Poshmark (public search page, no API key)
 // -----------------------------
-async function searchPoshmark({ q, limit }) {
+async function searchPoshmark({ q, limit, env }) {
   // One public search page yields 48 real listings — matching the UI's page size.
   // Poshmark's page parameter is unreliable (often repeats page 1), so we fetch once.
   const searchUrl = `https://www.poshmark.com/search?query=${encodeURIComponent(q)}&type=listings&src=dir`;
@@ -389,7 +389,7 @@ async function searchPoshmark({ q, limit }) {
   } catch (err) {
     // Fallback: Jina Reader proxy (fetches the public page from its own IPs).
     console.log('Poshmark direct fetch failed:', err?.message);
-    const markdown = await fetchJinaPoshmark(q, 1);
+    const markdown = await fetchJinaPoshmark(q, 1, env);
     items = parsePoshmarkMarkdown(markdown);
     if (items.length === 0) throw new Error(`Poshmark unavailable: ${err?.message}`);
     source = 'poshmark_jina_proxy';
@@ -398,13 +398,9 @@ async function searchPoshmark({ q, limit }) {
   return { items: dedupe(items).slice(0, limit), source };
 }
 
-async function fetchJinaPoshmark(q, page) {
+async function fetchJinaPoshmark(q, page, env) {
   const target = `https://www.poshmark.com/search?query=${encodeURIComponent(q)}&type=listings&src=dir&page=${page}`;
-  const res = await fetch(`https://r.jina.ai/${target}`, {
-    headers: { 'Accept': 'text/plain', 'User-Agent': USER_AGENT }
-  });
-  if (!res.ok) throw new Error(`Poshmark proxy returned ${res.status}`);
-  return await res.text();
+  return await fetchJinaMarkdown(target, env);
 }
 
 function parsePoshmarkHtml(html) {
@@ -498,22 +494,24 @@ function mapPoshmarkItem(entry) {
 // -----------------------------
 // Depop / Vinted / GOAT (public search pages via Jina Reader proxy, no API key)
 // -----------------------------
-async function fetchJinaMarkdown(targetUrl) {
+async function fetchJinaMarkdown(targetUrl, env) {
+  const headers = { 'Accept': 'text/plain', 'User-Agent': USER_AGENT };
+  if (env?.JINA_API_KEY) headers['Authorization'] = `Bearer ${env.JINA_API_KEY}`;
   const res = await fetch(`https://r.jina.ai/${targetUrl}`, {
-    headers: { 'Accept': 'text/plain', 'User-Agent': USER_AGENT },
+    headers,
     signal: AbortSignal.timeout(15000),
   });
-  if (!res.ok) throw new Error(`Proxy returned ${res.status}`);
   const text = await res.text();
+  if (!res.ok) throw new Error(`Proxy returned ${res.status}: ${text.slice(0, 120)}`);
   if (/Just a moment\.\.\.|Incompatible browser extension|Target URL returned error/i.test(text.slice(0, 600))) {
     throw new Error('Upstream bot protection');
   }
   return text;
 }
 
-async function searchDepopViaJina(q, limit) {
+async function searchDepopViaJina(q, limit, env) {
   const target = `https://www.depop.com/search/?q=${encodeURIComponent(q)}`;
-  const md = await fetchJinaMarkdown(target);
+  const md = await fetchJinaMarkdown(target, env);
   const regex = /!\[Image \d+:\s*([^\]]+)\]\((https:\/\/media-photos\.depop\.com\/[^)]+)\)([^\n]*?)\]\((https:\/\/www\.depop\.com\/products\/[^)]+)\)/g;
   const out = [];
   let m;
@@ -547,9 +545,9 @@ async function searchDepopViaJina(q, limit) {
   return out;
 }
 
-async function searchVintedViaJina(q, limit) {
+async function searchVintedViaJina(q, limit, env) {
   const target = `https://www.vinted.co.uk/catalog?search_text=${encodeURIComponent(q)}`;
-  const md = await fetchJinaMarkdown(target);
+  const md = await fetchJinaMarkdown(target, env);
   const blocks = md.split(/(?=!\[Image \d+: )/);
   const out = [];
   for (const block of blocks) {
@@ -584,9 +582,9 @@ async function searchVintedViaJina(q, limit) {
   return out;
 }
 
-async function searchGoatViaJina(q, limit) {
+async function searchGoatViaJina(q, limit, env) {
   const target = `https://www.goat.com/search?query=${encodeURIComponent(q)}`;
-  const md = await fetchJinaMarkdown(target);
+  const md = await fetchJinaMarkdown(target, env);
   const regex = /^\[([^\]]+?)(?:\s+\$([0-9,]+))?\s*!\[Image \d+:\s*([^\]]+)\]\((https:\/\/image\.goat\.com\/[^)]+)\)\]\((https:\/\/www\.goat\.com\/(?:apparel|sneakers)\/[^)]+)\)/gm;
   const out = [];
   let m;

@@ -41,7 +41,7 @@ This gives you a URL like:
 
 `https://ultrathrift-api.<your-subdomain>.workers.dev`
 
-Optional: add `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` as Worker secrets if you later have eBay developer access.
+Recommended: add a free `JINA_API_KEY` secret (from https://jina.ai/api-dashboard/) so the Worker can fetch Depop, Vinted, and GOAT — keyless Jina requests often return `401` from Cloudflare IPs. Optional: add `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` if you later have eBay developer access.
 
 ## Connect the frontend to the backend
 
