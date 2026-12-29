@@ -13,29 +13,32 @@ UltraThrift is a secondhand shopping aggregator that lets you search for clothin
 
 ## How real listings/images work
 
-Browsers cannot reliably scrape most resale marketplaces directly (CORS/bot protection/terms). To show real listing photos and real listing data, UltraThrift uses a small backend:
+Browsers cannot reliably fetch most resale marketplaces directly (CORS/bot protection/terms). To show real listing photos and real listing data, UltraThrift uses a small backend with **no API keys required**:
 
 - `worker/` contains a **Cloudflare Worker** API (`/api/search`)
-- **eBay (real images + real listings):** uses the official eBay Browse API when `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` are configured (recommended)
-- **Depop:** best-effort server-side public endpoint connector (may be blocked/rate-limited)
+- **Poshmark (default, real listings + real images):** parses Poshmark's public server-rendered search page (48 listings/page) with an automatic Jina Reader proxy fallback if the Worker's IP is blocked. Results are cached for 5 minutes.
+- **eBay (optional):** official Browse API when `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` are configured
 - **Other platforms:** returns real platform search links (and can be upgraded to official/partner APIs)
 
 The frontend is already wired to use the backend when configured.
 
-## Deploy the backend (Cloudflare Worker)
+## Deploy the backend (Cloudflare Worker — no keys needed)
+
+In the Cloudflare Dashboard: **Workers & Pages → Create → Worker → Start with Hello World**, replace the code with `worker/index.js`, and click **Deploy**.
+
+Or with Wrangler (requires Node.js):
 
 ```bash
 cd worker
 npx wrangler login
-npx wrangler secret put EBAY_CLIENT_ID
-npx wrangler secret put EBAY_CLIENT_SECRET
-# optional: npx wrangler secret put EBAY_MARKETPLACE   # default EBAY_US
 npx wrangler deploy
 ```
 
 This gives you a URL like:
 
 `https://ultrathrift-api.<your-subdomain>.workers.dev`
+
+Optional: add `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` as Worker secrets if you later have eBay developer access.
 
 ## Connect the frontend to the backend
 
@@ -68,8 +71,9 @@ Then open `http://localhost:8000/?api=http://127.0.0.1:8787`
 
 ## Notes
 
-- For production-quality aggregation across Poshmark/Vinted/GOAT/Grailed/Mercari/ThredUp, use official APIs/partner feeds and server-side connectors + caching/rate limiting.
-- The current static-only fallback (when no API is configured) shows catalog/demo matches and direct platform links; real listing photos require the backend.
+- Live listings/images are currently provided by Poshmark's public search page; eBay works if API credentials are set. Other platforms provide direct search links until approved partner APIs/feeds are available.
+- Public HTML parsing is best-effort (markup or bot-protection changes can break it); check each platform's Terms of Service before higher-volume use.
+- The static-only fallback (when no API is configured) shows catalog/demo matches and direct platform links; real listing photos require the backend.
 
 ## License
 

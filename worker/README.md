@@ -1,51 +1,52 @@
 # UltraThrift API (Cloudflare Worker)
 
-This worker gives the UltraThrift frontend a real backend endpoint for listing search.
+This worker gives the UltraThrift frontend a real backend endpoint for listing search with real product images — **no API keys or developer account required**.
 
 ## Endpoint
 
-`GET /api/search?q=jeans&platforms=ebay,depop&limit=24&size=M&color=black&minPrice=10&maxPrice=100&sort=relevance`
+`GET /api/search?q=baggy+pink+jeans&platforms=poshmark&limit=48&size=M&color=pink&minPrice=10&maxPrice=100&sort=relevance`
 
 Response includes:
-- `items[]`: normalized listing objects (`title`, `price`, `image`, `url`, `platform`, etc.)
-- `platforms[]`: per-platform status/search URL
+- `items[]`: normalized real listing objects (`title`, `price`, `image`, `url`, `platform`, etc.)
+- `platforms[]`: per-platform status, source, and direct search URL
 
 ## Real sources
 
-- **eBay (real images + real listings, recommended):** uses the official eBay Browse API when credentials are set.
-- **eBay fallback:** best-effort server-side HTML parse (may be blocked by eBay).
-- **Depop:** best-effort server-side fetch of public web endpoint (may be blocked).
-- **Other platforms:** returns platform search URLs (no fake listings). Add official/approved connectors as you get API access.
+- **Poshmark (default, no keys):** parses Poshmark's public server-rendered search page (48 real listings per page with images, prices, sizes, titles, and listing links). If Cloudflare's IP is blocked, it automatically falls back to the public [Jina Reader](https://r.jina.ai/) text proxy. Responses are cached for 5 minutes.
+- **eBay (optional):** official Browse API if `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` secrets are configured. Otherwise a direct eBay search link is returned.
+- **Depop, Vinted, GOAT, Grailed, Mercari, ThredUp:** direct search links only — these platforms require approved partner APIs / paid data feeds for live aggregation. No fake listings are returned.
 
-## Setup (eBay official API)
+## Deploy (no keys needed)
 
-1. Create an eBay developer app and get Client ID/Secret (Browse API scope).
-2. Deploy worker:
+In the Cloudflare Dashboard: **Workers & Pages → Create → Worker → Start with Hello World**, replace the editor contents with `worker/index.js`, and click **Deploy**.
+
+Or with Wrangler (requires Node.js):
 
 ```bash
 cd worker
 npx wrangler login
-npx wrangler secret put EBAY_CLIENT_ID
-npx wrangler secret put EBAY_CLIENT_SECRET
 npx wrangler deploy
 ```
 
-3. Copy the deployed worker URL (e.g. `https://ultrathrift-api.<your-subdomain>.workers.dev`).
+Copy the deployed worker URL (e.g. `https://ultrathrift-api.<your-subdomain>.workers.dev`).
+
+Optional: add `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` as Worker **Secrets** if you later get eBay developer access.
 
 ## Connect frontend
 
 The frontend reads the API base from:
 
 1. `?api=https://YOUR-WORKER-URL` (saved to localStorage), or
-2. `window.ULTRATHRIFT_API_BASE`
+2. `window.ULTRATHRIFT_API_BASE` in `config.js`
 
 Quick test:
 
 `https://happytovarisch.github.io/UltraThrift/?api=https://YOUR-WORKER-URL`
 
-For a permanent config, set `window.ULTRATHRIFT_API_BASE` before `app.js` loads.
+For a permanent config, set `window.ULTRATHRIFT_API_BASE` in `config.js` before `app.js` loads.
 
 ## Notes
 
-- Do not scrape sites in ways that violate their terms. Prefer official APIs/partner feeds.
-- Poshmark/Vinted/GOAT/Grailed/Mercari/ThredUp generally require approved API access or partner data feeds for reliable production aggregation.
+- Parsing a public HTML page is best-effort and can break if Poshmark changes its markup or blocks automated traffic; check Poshmark's Terms of Service before higher-volume use.
+- Live coverage is currently Poshmark for real listings/images; all other selected platforms still provide working direct search links.
+- Do not commit API secrets to the repository.

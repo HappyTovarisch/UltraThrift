@@ -1,16 +1,24 @@
 /**
  * UltraThrift API (Cloudflare Worker)
  *
- * Provides real listing data (with images) for the UltraThrift frontend.
+ * Provides real listing data (with real product images) without requiring any
+ * marketplace developer account:
  *
- * Strategy (no scraping fragile client-side):
- * - eBay: use the official Browse API when EBAY_CLIENT_ID/EBAY_CLIENT_SECRET are configured.
- *   If not configured, fall back to best-effort eBay RSS parsing (server-side).
- * - Depop: best-effort server-side fetch of public web API (may be blocked by Depop).
- * - Other platforms: return direct platform search links (reliable) so the UI always has real destinations.
+ * - Poshmark: parses the public server-rendered search page (48 real listings /
+ *   page, with images, titles, prices, sizes and listing links). If direct
+ *   access is blocked from Cloudflare IPs, falls back to Jina Reader's public
+ *   text proxy. No API keys required.
+ * - eBay: optional official Browse API when EBAY_CLIENT_ID / EBAY_CLIENT_SECRET
+ *   are set as Worker secrets; otherwise returns a direct search link.
+ * - Depop, Vinted, GOAT, Grailed, Mercari, ThredUp: direct search links.
+ *   These sites currently require approved partner APIs / paid scraping APIs.
  *
- * Deploy: `cd worker && npx wrangler deploy`
- * Then point frontend at the worker URL via window.ULTRATHRIFT_API_BASE or ?api=...
+ * Deploy: `cd worker && npx wrangler deploy` (or paste into Cloudflare Dashboard).
+ * Then point the frontend at the worker URL via window.ULTRATHRIFT_API_BASE or ?api=...
+ *
+ * Note: parsing a public HTML page can break if Poshmark changes its markup or
+ * blocks automated requests. It is intended for a personal/demo project; check
+ * the platform's Terms of Service before higher-volume use.
  */
 
 const PLATFORM_META = {
@@ -23,6 +31,8 @@ const PLATFORM_META = {
   mercari: { name: 'Mercari' },
   thredup: { name: 'ThredUp' },
 };
+
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 export default {
   async fetch(request, env) {
@@ -45,9 +55,13 @@ export default {
 
     if (url.pathname === '/api/search') {
       try {
+        const cache = caches.default;
+        const cached = request.method === 'GET' ? await cache.match(request) : null;
+        if (cached) return cached;
+
         const q = (url.searchParams.get('q') || '').trim();
         const platforms = parsePlatforms(url.searchParams.get('platforms'));
-        const limit = clampInt(url.searchParams.get('limit'), 12, 1, 60);
+        const limit = clampInt(url.searchParams.get('limit'), 48, 1, 96);
         const offset = clampInt(url.searchParams.get('offset'), 0, 0, 500);
         const filters = {
           size: (url.searchParams.get('size') || '').trim(),
@@ -61,7 +75,12 @@ export default {
         if (!q) return json({ ok: false, error: 'Missing q parameter' }, 400, cors);
 
         const result = await searchAll({ q, platforms, limit, offset, filters, env });
-        return json(result, 200, cors);
+        const response = json(result, 200, cors);
+        if (result.ok && result.total > 0) {
+          response.headers.set('Cache-Control', 'public, max-age=300');
+          await cache.put(request, response.clone());
+        }
+        return response;
       } catch (err) {
         return json({ ok: false, error: err?.message || 'Search failed' }, 500, cors);
       }
@@ -125,26 +144,33 @@ async function searchAll({ q, platforms, limit, offset, filters, env }) {
   const query = buildQuery(q, filters);
 
   const tasks = platforms.map(async (platform) => {
+    const searchUrl = platformSearchUrl(platform, query);
     try {
-      if (platform === 'ebay') {
-        const items = await searchEbay({ q: query, limit, offset, filters, env });
-        return { platform, ok: true, items, searchUrl: platformSearchUrl(platform, query) };
+      if (platform === 'poshmark') {
+        const out = await searchPoshmark({ q: query, limit, offset });
+        return { platform, ok: true, items: out.items, searchUrl, source: out.source };
       }
-      if (platform === 'depop') {
-        const items = await searchDepop({ q: query, limit, offset });
-        return { platform, ok: true, items, searchUrl: platformSearchUrl(platform, query) };
+      if (platform === 'ebay' && env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) {
+        const items = await searchEbayBrowseApi({ q: query, limit, offset, filters, env });
+        return { platform, ok: true, items, searchUrl, source: 'ebay_browse_api' };
       }
-      // Reliable fallback: no fake listings, but provide a real destination.
-      return { platform, ok: true, items: [], searchUrl: platformSearchUrl(platform, query), note: 'Direct link only (no public API integration configured).' };
+      // No approved public API for this platform: provide a real destination, no fake listings.
+      return {
+        platform,
+        ok: true,
+        items: [],
+        searchUrl,
+        note: 'Direct link only (requires an approved partner API for live listings).',
+      };
     } catch (err) {
-      return { platform, ok: false, items: [], searchUrl: platformSearchUrl(platform, query), error: err?.message || 'Failed' };
+      return { platform, ok: false, items: [], searchUrl, error: err?.message || 'Failed' };
     }
   });
 
   const results = await Promise.all(tasks);
   const items = dedupe(results.flatMap(r => r.items || []));
 
-  // Apply filters server-side too (especially for mixed sources)
+  // Apply filters server-side as well (especially for mixed sources)
   const filtered = applyFilters(items, { ...filters, q });
   const sorted = sortItems(filtered, filters.sort, q);
 
@@ -158,6 +184,7 @@ async function searchAll({ q, platforms, limit, offset, filters, env }) {
       ok: r.ok,
       count: (r.items || []).length,
       searchUrl: r.searchUrl,
+      source: r.source || null,
       note: r.note || null,
       error: r.error || null,
     })),
@@ -165,6 +192,7 @@ async function searchAll({ q, platforms, limit, offset, filters, env }) {
     items: sorted,
   };
 }
+
 function dedupe(items) {
   const seen = new Set();
   const out = [];
@@ -240,9 +268,9 @@ function detectAttributes(title) {
     }
   }
 
-  const brands = ["levi's","levis","nike","adidas","jordan","carhartt","zara","h&m","hm","uniqlo","patagonia","north face","new balance","converse","vans","dr. martens","doc martens","coach","supreme","stussy","gap","madewell","urban outfitters","asos","dickies","ralph lauren"];
+  const brands = ["levi's","levis","nike","adidas","jordan","carhartt","zara","h&m","hm","uniqlo","patagonia","north face","new balance","converse","vans","dr. martens","doc martens","coach","supreme","stussy","gap","madewell","urban outfitters","bdg","asos","dickies","ralph lauren","wild fable","american eagle","victoria's secret"];
   const found = brands.find(b => t.includes(b.replace("'", '')));
-  const brandMap = {"levi's":"Levi's","levis":"Levi's","h&m":"H&M","hm":"H&M","north face":"The North Face","new balance":"New Balance","dr. martens":"Dr. Martens","doc martens":"Dr. Martens","ralph lauren":"Ralph Lauren"};
+  const brandMap = {"levi's":"Levi's","levis":"Levi's","h&m":"H&M","hm":"H&M","north face":"The North Face","new balance":"New Balance","dr. martens":"Dr. Martens","doc martens":"Dr. Martens","ralph lauren":"Ralph Lauren","bdg":"BDG","wild fable":"Wild Fable","american eagle":"American Eagle","victoria's secret":"Victoria's Secret"};
   const brand = found ? (brandMap[found] || found.replace(/\b\w/g, c => c.toUpperCase())) : '';
 
   return { color, size, brand };
@@ -256,25 +284,187 @@ function cleanImage(url) {
   u = u.replace(/s-l\d+\.(jpg|png|webp)/i, 's-l500.$1');
   return u;
 }
-// -----------------------------
-// eBay
-// -----------------------------
-async function searchEbay({ q, limit, offset, filters, env }) {
-  // Prefer official Browse API when credentials are configured.
-  if (env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) {
-    try {
-      return await searchEbayBrowseApi({ q, limit, offset, filters, env });
-    } catch (err) {
-      // Fall through to HTML/RSS fallback.
-      console.log('Browse API failed, falling back:', err?.message);
-    }
-  }
-  return await searchEbayPublicFallback({ q, limit, offset, filters });
+
+function firstMatch(str, regex) {
+  const m = str.match(regex);
+  return m ? m[1] : '';
 }
 
+function decodeHtml(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#x2F;/g, '/')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/<[^>]+>/g, '');
+}
+
+function parsePrice(text) {
+  if (!text) return null;
+  const m = String(text).replace(/,/g, '').match(/([0-9]+(?:\.[0-9]+)?)/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+function tokenize(text) {
+  return normalize(text).split(/[^a-z0-9]+/).filter(t => t.length > 1).slice(0, 30);
+}
+
+function hashString(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) { h = ((h << 5) - h) + str.charCodeAt(i); h |= 0; }
+  return Math.abs(h).toString(36);
+}
+
+// -----------------------------
+// Poshmark (public search page, no API key)
+// -----------------------------
+async function searchPoshmark({ q, limit, offset }) {
+  const startPage = Math.floor(offset / 48) + 1;
+  const pagesNeeded = Math.min(2, Math.max(1, Math.ceil(Math.min(limit, 96) / 48)));
+  const all = [];
+  let source = 'poshmark_html';
+
+  for (let i = 0; i < pagesNeeded; i++) {
+    const page = startPage + i;
+    const searchUrl = `https://www.poshmark.com/search?query=${encodeURIComponent(q)}&type=listings&src=dir&page=${page}`;
+    let html = '';
+    try {
+      const res = await fetch(searchUrl, {
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        }
+      });
+      if (!res.ok) throw new Error(`Poshmark returned ${res.status}`);
+      html = await res.text();
+      if (!html.includes('tile-grid-redesign__title')) throw new Error('Poshmark markup changed or request was blocked');
+      const items = parsePoshmarkHtml(html);
+      if (items.length === 0) throw new Error('No parsing matches in Poshmark HTML');
+      source = 'poshmark_html';
+      all.push(...items);
+    } catch (err) {
+      // Fallback: Jina Reader proxy (fetches the public page from its own IPs).
+      console.log('Poshmark direct fetch failed:', err?.message);
+      const markdown = await fetchJinaPoshmark(q, page);
+      const items = parsePoshmarkMarkdown(markdown);
+      if (items.length === 0) throw new Error(`Poshmark unavailable: ${err?.message}`);
+      source = 'poshmark_jina_proxy';
+      all.push(...items);
+    }
+    if (all.length >= limit) break;
+  }
+
+  return { items: dedupe(all).slice(0, limit), source };
+}
+
+async function fetchJinaPoshmark(q, page) {
+  const target = `https://www.poshmark.com/search?query=${encodeURIComponent(q)}&type=listings&src=dir&page=${page}`;
+  const res = await fetch(`https://r.jina.ai/${target}`, {
+    headers: { 'Accept': 'text/plain', 'User-Agent': USER_AGENT }
+  });
+  if (!res.ok) throw new Error(`Poshmark proxy returned ${res.status}`);
+  return await res.text();
+}
+
+function parsePoshmarkHtml(html) {
+  // Poshmark SSR repeats data-et-prop-listing_id 4x per tile; accumulate per ID.
+  const parts = html.split(/data-et-prop-listing_id="([0-9a-f]+)"/);
+  const map = new Map();
+  for (let i = 1; i < parts.length - 1; i += 2) {
+    const id = parts[i];
+    const chunk = parts[i + 1].slice(0, 25000);
+    let entry = map.get(id);
+    if (!entry) { entry = { id }; map.set(id, entry); }
+
+    if (!entry.url) entry.url = firstMatch(chunk, /<a href="(\/listing\/[^"]+)"/i);
+    if (!entry.image) {
+      entry.image =
+        firstMatch(chunk, /<img[^>]*?(?:src|data-src)="(https:\/\/di2ponv0v5otw\.cloudfront\.net\/posts\/[^"]+_l_[^"]+\.(?:jpg|jpeg|png|webp))"/i)
+        || firstMatch(chunk, /<img[^>]*?(?:src|data-src)="(https:\/\/di2ponv0v5otw\.cloudfront\.net\/posts\/[^"]+)"/i)
+        || firstMatch(chunk, /(https:\/\/di2ponv0v5otw\.cloudfront\.net\/posts\/[^"]+_l_[^"]+\.(?:jpg|jpeg|png|webp))/i);
+    }
+    if (!entry.title) {
+      entry.title = decodeHtml(firstMatch(chunk, /class="tile-grid-redesign__title">\s*([\s\S]*?)\s*<\/span>/i))
+        || decodeHtml(firstMatch(chunk, /<img[^>]*alt="([^"]+)"/i));
+    }
+    if (!entry.price) entry.price = firstMatch(chunk, /class="tile-grid-redesign__price-current">\s*([^<]+?)\s*<\/span>/i);
+    if (!entry.size) entry.size = decodeHtml(firstMatch(chunk, /class="tile-grid-redesign__size">\s*([\s\S]*?)\s*<\/div>/i));
+    if (!entry.condition && chunk.includes('tile-grid-redesign__condition-nwt')) entry.condition = 'New with tags';
+  }
+
+  const out = [];
+  for (const entry of map.values()) {
+    if (!entry.url || !entry.title || !entry.image) continue;
+    out.push(mapPoshmarkItem(entry));
+  }
+  return out;
+}
+
+function parsePoshmarkMarkdown(markdown) {
+  // Jina Reader output pattern per listing:
+  // [![Image 15: Title](IMAGE_URL)](LISTING_URL)
+  // [Title $48 $79 US 4](LISTING_URL)
+  const imgRegex = /\[!\[Image[^\]]*:\s*([^\]]+)\]\((https:\/\/di2ponv0v5otw\.cloudfront\.net\/posts\/[^)]+)\)\]\((https:\/\/poshmark\.com\/listing\/[^)]+)\)/g;
+  const metaByUrl = new Map();
+  const metaRegex = /\[([^\]]+\$[0-9][^\]]*)\]\((https:\/\/poshmark\.com\/listing\/[^)]+)\)/g;
+  let m;
+  while ((m = metaRegex.exec(markdown)) !== null) metaByUrl.set(m[2], m[1]);
+
+  const out = [];
+  while ((m = imgRegex.exec(markdown)) !== null) {
+    const [, alt, image, url] = m;
+    const meta = metaByUrl.get(url) || '';
+    const price = parsePrice(firstMatch(meta, /(\$[0-9,]+(?:\.[0-9]+)?)/));
+    const sizeMatch = meta.match(/\$[0-9,]+(?:\.[0-9]+)?\s+([A-Za-z0-9]{1,6})\s*$/);
+    out.push(mapPoshmarkItem({
+      id: hashString(url),
+      title: decodeHtml(alt).trim(),
+      image,
+      url,
+      price,
+      size: sizeMatch ? sizeMatch[1] : '',
+      condition: /\bNWT\b/i.test(alt) ? 'New with tags' : 'Listing',
+    }));
+  }
+  return out;
+}
+
+function mapPoshmarkItem(entry) {
+  const url = entry.url.startsWith('http') ? entry.url : `https://poshmark.com${entry.url}`;
+  const title = String(entry.title || '').replace(/\s+/g, ' ').trim();
+  const image = cleanImage(entry.image);
+  const price = typeof entry.price === 'number' ? entry.price : parsePrice(entry.price);
+  const attrs = detectAttributes(title);
+  const rawSize = String(entry.size || attrs.size || '').replace(/^US\s+/i, '').trim();
+  return {
+    id: `poshmark-${entry.id || hashString(url)}`,
+    title,
+    price: Number.isFinite(price) ? price : null,
+    currency: 'USD',
+    platform: 'poshmark',
+    brand: attrs.brand,
+    size: rawSize || attrs.size || '',
+    color: attrs.color,
+    condition: entry.condition || 'Listing',
+    image,
+    url,
+    tags: tokenize(title),
+    date: new Date().toISOString(),
+    source: 'poshmark_public_search',
+  };
+}
+
+// -----------------------------
+// eBay (optional official Browse API)
+// -----------------------------
 async function getEbayAccessToken(env) {
-  const cacheKey = '__ebay_token';
-  // Workers don't keep global memory reliably across isolates, but it's a small optimization.
   const basic = btoa(`${env.EBAY_CLIENT_ID}:${env.EBAY_CLIENT_SECRET}`);
   const body = new URLSearchParams({
     grant_type: 'client_credentials',
@@ -300,21 +490,17 @@ async function searchEbayBrowseApi({ q, limit, offset, filters, env }) {
   const token = await getEbayAccessToken(env);
   const params = new URLSearchParams();
   params.set('q', q);
-  params.set('limit', String(limit));
+  params.set('limit', String(Math.min(limit, 50)));
   params.set('offset', String(offset));
-  // category 11450 = Clothing, Shoes & Accessories
-  params.set('category_ids', '11450');
+  params.set('category_ids', '11450'); // Clothing, Shoes & Accessories
 
   const filterParts = [];
   if (filters.minPrice !== null || filters.maxPrice !== null) {
     const min = filters.minPrice !== null ? filters.minPrice : '';
     const max = filters.maxPrice !== null ? filters.maxPrice : '';
-    filterParts.push(`price:[${min}..${max}]`);
-    filterParts.push('priceCurrency:USD');
+    filterParts.push(`price:[${min}..${max}]`, 'priceCurrency:USD');
   }
-  // condition filter could be added; keep simple
   if (filterParts.length) params.set('filter', filterParts.join(','));
-
   if (filters.sort === 'price-asc') params.set('sort', 'price');
   else if (filters.sort === 'price-desc') params.set('sort', '-price');
   else if (filters.sort === 'newest') params.set('sort', 'newlyListed');
@@ -344,7 +530,6 @@ function mapEbayBrowseItem(item) {
   const price = item.price?.value !== undefined ? Number(item.price.value) : null;
   const image = cleanImage(item.image?.imageUrl || item.thumbnailImages?.[0]?.imageUrl || item.additionalImages?.[0]?.imageUrl || '');
   const attrs = detectAttributes(title);
-  const condition = item.condition || item.conditionId || 'Listing';
   const brand = item.brand || attrs.brand || '';
   const size = extractAspect(item, ['Size', 'US Shoe Size', 'UK Shoe Size', 'EU Shoe Size']) || attrs.size || '';
   const color = extractAspect(item, ['Color', 'Colour'])?.toLowerCase() || attrs.color || '';
@@ -357,14 +542,11 @@ function mapEbayBrowseItem(item) {
     brand,
     size,
     color,
-    condition,
+    condition: item.condition || 'Listing',
     image,
     url,
     tags: tokenize(title),
     date: item.itemCreationDate || new Date().toISOString(),
-    shipping: item.shippingOptions?.[0]?.shippingCost?.value ? Number(item.shippingOptions[0].shippingCost.value) : null,
-    location: item.itemLocation?.country || '',
-    seller: item.seller?.username || '',
     source: 'ebay_browse_api',
   };
 }
@@ -373,234 +555,7 @@ function extractAspect(item, names) {
   const aspects = item.localizedAspects || item.aspects || [];
   for (const name of names) {
     const found = aspects.find(a => normalize(a.name) === normalize(name));
-    if (found) {
-      if (Array.isArray(found.value)) return found.value[0] || '';
-      return found.value || '';
-    }
+    if (found) return Array.isArray(found.value) ? (found.value[0] || '') : (found.value || '');
   }
   return '';
-}
-
-function tokenize(text) {
-  return normalize(text).split(/[^a-z0-9]+/).filter(t => t.length > 1).slice(0, 30);
-}
-
-function hashString(str) {
-  let h = 0;
-  for (let i = 0; i < str.length; i++) { h = ((h << 5) - h) + str.charCodeAt(i); h |= 0; }
-  return Math.abs(h).toString(36);
-}
-async function searchEbayPublicFallback({ q, limit, offset, filters }) {
-  // Public fallback 1: eBay search page HTML (best-effort, server-side).
-  // This can be blocked by eBay; when it fails we return [] and the frontend uses direct links.
-  const params = new URLSearchParams();
-  params.set('_nkw', q);
-  params.set('_sacat', '11450');
-  params.set('_ipg', String(Math.min(limit, 60)));
-  params.set('_pgn', String(Math.floor(offset / Math.max(limit, 1)) + 1));
-  if (filters.sort === 'price-asc') params.set('_sop', '15');
-  else if (filters.sort === 'price-desc') params.set('_sop', '16');
-  else if (filters.sort === 'newest') params.set('_sop', '10');
-  else params.set('_sop', '12');
-
-  const url = `https://www.ebay.com/sch/i.html?${params.toString()}`;
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-      'Cache-Control': 'no-cache',
-    }
-  });
-  if (!res.ok) throw new Error(`eBay fallback fetch failed (${res.status})`);
-  const html = await res.text();
-  if (!html || html.includes('Pardon Our Interruption') || html.includes('Something went wrong on our end')) {
-    throw new Error('eBay blocked the fallback request');
-  }
-  return parseEbayHtml(html, limit);
-}
-
-function parseEbayHtml(html, limit) {
-  const items = [];
-  // Try to capture s-card blocks (current eBay markup) and legacy s-item blocks.
-  const cardRegex = /<li[^>]*class="[^"]*\bs-card\b[^"]*"[\s\S]*?<\/li>/g;
-  const cards = html.match(cardRegex) || [];
-
-  for (const block of cards) {
-    const title = decodeHtml(
-      firstMatch(block, /class="[^"]*s-card__title[^"]*"[^>]*>[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i)
-      || firstMatch(block, /aria-label="([^"]+)"/i)
-      || firstMatch(block, /alt="([^"]+)"/i)
-    ).replace(/\s+/g, ' ').trim();
-
-    if (!title || /^shop on ebay$/i.test(title) || /^results matching fewer words$/i.test(title)) continue;
-
-    const href = decodeHtml(firstMatch(block, /href="(https:\/\/www\.ebay\.com\/itm\/[^"]+)"/i) || firstMatch(block, /href="([^"]+)"/i));
-    const url = cleanEbayUrl(href);
-    if (!url) continue;
-
-    const image = cleanImage(
-      decodeHtml(
-        firstMatch(block, /<img[^>]*class="[^"]*s-card__image[^"]*"[^>]*src="([^"]+)"/i)
-        || firstMatch(block, /<img[^>]*src="([^"]+)"[^>]*class="[^"]*s-card__image[^"]*"/i)
-        || firstMatch(block, /data-src="([^"]+)"/i)
-        || firstMatch(block, /src="(https:\/\/i\.ebayimg\.com[^"]+)"/i)
-      )
-    );
-
-    const priceText = decodeHtml(firstMatch(block, /s-card__price[^"]*"[\s\S]*?>\s*([^<]+)/i) || firstMatch(block, />\s*(US\s*\$[0-9,.]+|[$£€][0-9,.]+)\s*</i));
-    const price = parsePrice(priceText);
-
-    const condition = decodeHtml(firstMatch(block, /s-card__subtitle[^"]*"[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i)).replace(/\s+/g,' ').trim() || 'Listing';
-    const attrs = detectAttributes(title);
-
-    items.push({
-      id: `ebay-${hashString(url)}`,
-      title,
-      price,
-      currency: 'USD',
-      platform: 'ebay',
-      brand: attrs.brand || '',
-      size: attrs.size || '',
-      color: attrs.color || '',
-      condition,
-      image,
-      url,
-      tags: tokenize(title),
-      date: new Date().toISOString(),
-      source: 'ebay_html_fallback',
-    });
-    if (items.length >= limit) break;
-  }
-
-  // Legacy fallback
-  if (items.length === 0) {
-    const legacyRegex = /<li[^>]*class="[^"]*\bs-item\b[^"]*"[\s\S]*?<\/li>/g;
-    const legacy = html.match(legacyRegex) || [];
-    for (const block of legacy) {
-      const title = decodeHtml(firstMatch(block, /class="s-item__title"[^>]*>([\s\S]*?)<\/h3>/i) || firstMatch(block, /role="heading"[^>]*>([\s\S]*?)<\//i)).replace(/<[^>]+>/g,'').trim();
-      if (!title || /^shop on ebay$/i.test(title)) continue;
-      const url = cleanEbayUrl(decodeHtml(firstMatch(block, /class="s-item__link"[^>]*href="([^"]+)"/i)));
-      if (!url) continue;
-      const image = cleanImage(decodeHtml(firstMatch(block, /class="s-item__image-img"[^>]*src="([^"]+)"/i) || firstMatch(block, /data-src="([^"]+)"/i)));
-      const price = parsePrice(decodeHtml(firstMatch(block, /class="s-item__price"[^>]*>([\s\S]*?)<\/span>/i)));
-      const attrs = detectAttributes(title);
-      items.push({
-        id: `ebay-${hashString(url)}`,
-        title, price, currency: 'USD', platform: 'ebay', brand: attrs.brand, size: attrs.size, color: attrs.color,
-        condition: decodeHtml(firstMatch(block, /SECONDARY_INFO[^>]*>([\s\S]*?)<\/span>/i)).replace(/<[^>]+>/g,'').trim() || 'Listing',
-        image, url, tags: tokenize(title), date: new Date().toISOString(), source: 'ebay_html_legacy'
-      });
-      if (items.length >= limit) break;
-    }
-  }
-
-  return dedupe(items);
-}
-
-function firstMatch(str, regex) {
-  const m = str.match(regex);
-  return m ? m[1] : '';
-}
-
-function decodeHtml(str) {
-  return String(str || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&#x2F;/g, '/')
-    .replace(/<[^>]+>/g, '');
-}
-
-function parsePrice(text) {
-  if (!text) return null;
-  const cleaned = String(text).replace(/,/g, '');
-  const m = cleaned.match(/([0-9]+(?:\.[0-9]+)?)/);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return Number.isFinite(n) ? n : null;
-}
-
-function cleanEbayUrl(url) {
-  if (!url) return '';
-  try {
-    const u = new URL(url);
-    const m = u.pathname.match(/\/itm\/(?:[^/]+\/)?(\d+)/);
-    if (m) return `https://www.ebay.com/itm/${m[1]}`;
-    return u.href;
-  } catch {
-    return url.startsWith('http') ? url : '';
-  }
-}
-// -----------------------------
-// Depop (best-effort public endpoint)
-// -----------------------------
-async function searchDepop({ q, limit, offset }) {
-  const params = new URLSearchParams();
-  params.set('what', q);
-  params.set('itemsPerPage', String(Math.min(limit, 24)));
-  params.set('page', String(Math.floor(offset / Math.max(limit, 1)) + 1));
-  params.set('currency', 'USD');
-  params.set('country', 'us');
-
-  const url = `https://webapi.depop.com/api/v2/search/products/?${params.toString()}`;
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      'Accept': 'application/json, text/plain, */*',
-      'Accept-Language': 'en-US,en;q=0.9',
-      'Origin': 'https://www.depop.com',
-      'Referer': 'https://www.depop.com/',
-    }
-  });
-  if (!res.ok) {
-    throw new Error(`Depop search failed (${res.status})`);
-  }
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    const text = await res.text();
-    throw new Error(`Depop returned non-JSON response (${text.slice(0, 40)})`);
-  }
-  const data = await res.json();
-  const products = data?.products || data?.items || [];
-  return (Array.isArray(products) ? products : []).map(mapDepopProduct).filter(Boolean);
-}
-
-function mapDepopProduct(p) {
-  if (!p) return null;
-  const id = p.id || p.slug || hashString(JSON.stringify(p).slice(0, 100));
-  const title = (p.description || p.title || p.slug || 'Depop listing').toString().trim();
-  const slug = p.slug || id;
-  const url = `https://www.depop.com/products/${slug}/`;
-  const price = p.price?.priceAmount ? Number(p.price.priceAmount) : (p.price?.amount ? Number(p.price.amount) : null);
-  const image = cleanImage(
-    p.preview?.url
-    || p.preview?.uri
-    || p.pictures?.[0]?.formats?.P0?.url
-    || p.pictures?.[0]?.formats?.P1?.url
-    || p.pictures?.[0]?.url
-    || ''
-  );
-  const attrs = detectAttributes(title);
-  const size = p.size?.name || p.size || attrs.size || '';
-  const brand = p.brand?.name || p.brand || attrs.brand || '';
-  return {
-    id: `depop-${id}`,
-    title,
-    price: Number.isFinite(price) ? price : null,
-    currency: p.price?.currencyName || p.price?.currency || 'USD',
-    platform: 'depop',
-    brand,
-    size,
-    color: attrs.color || '',
-    condition: p.condition?.name || 'Listing',
-    image,
-    url,
-    tags: tokenize(title),
-    date: p.createdAt || p.dateUpdated || new Date().toISOString(),
-    seller: p.seller?.username || '',
-    source: 'depop_web_api',
-  };
 }
